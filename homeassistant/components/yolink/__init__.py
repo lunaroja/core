@@ -68,6 +68,13 @@ class YoLinkHomeMessageListener(MessageListener):
         ):
             return
 
+        if device_coordinator.requires_fresh_report:
+            # Pushes can omit the source timestamp needed to verify freshness.
+            self._entry.async_create_task(
+                self._hass, device_coordinator.async_request_refresh(), "yolink refresh"
+            )
+            return
+
         device_coordinator.dev_online = True
         if (lora_info := msg_data.get(ATTR_LORA_INFO)) is not None:
             device_coordinator.dev_net_type = lora_info.get("devNetType")
