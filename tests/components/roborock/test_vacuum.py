@@ -2,18 +2,20 @@
 
 from datetime import timedelta
 from typing import Any
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 from freezegun.api import FrozenDateTimeFactory
+import probatio
 import pytest
 from pytest_homeassistant.common import (
     MockConfigEntry,
+    MockUser,
     async_fire_time_changed,
     snapshot_platform,
 )
 from pytest_homeassistant.typing import WebSocketGenerator
 from roborock import RoborockException
-from roborock.data import WorkStatusMapping
+from roborock.data import CleanRecord, WorkStatusMapping
 from roborock.data.b01_q10.b01_q10_code_mappings import B01_Q10_DP, YXFanLevel
 from roborock.data.b01_q10.b01_q10_containers import Q10RoborockPoint
 from roborock.roborock_typing import RoborockCommand
@@ -26,7 +28,10 @@ from homeassistant.components.homeassistant import (
 )
 from homeassistant.components.roborock import DOMAIN
 from homeassistant.components.roborock.const import A01_UPDATE_INTERVAL
-from homeassistant.components.roborock.services import RoborockService
+from homeassistant.components.roborock.services import (
+    RoborockService,
+    RoborockServiceArgument,
+)
 from homeassistant.components.vacuum import DOMAIN as VACUUM_DOMAIN, VacuumService
 from homeassistant.const import (
     ATTR_ENTITY_ID,
@@ -34,11 +39,12 @@ from homeassistant.const import (
     Platform,
     TargetKey,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceNotSupported,
     ServiceValidationError,
+    Unauthorized,
 )
 from homeassistant.helpers import (
     device_registry as dr,
@@ -224,6 +230,170 @@ async def test_failed_user_command(
             VacuumService.SEND_COMMAND,
             data,
             blocking=True,
+        )
+
+
+@pytest.mark.usefixtures("setup_entry")
+async def test_get_cleaning_history(
+    hass: HomeAssistant, fake_vacuum: FakeDevice
+) -> None:
+    """Normalize, deduplicate, and limit the records newest first."""
+    assert fake_vacuum.v1_properties is not None
+    summary = fake_vacuum.v1_properties.clean_summary
+    latest = CleanRecord(
+        begin=300,
+        end=400,
+        duration=100,
+        area=4_000_000,
+        complete=1,
+        error=0,
+        start_type=2,
+        clean_type=3,
+        finish_reason=56,
+        map_flag=7,
+    )
+    interrupted = CleanRecord(begin=200, end=230, complete=0, error=5)
+    with (
+        patch.object(summary, "refresh") as refresh,
+        patch.object(summary, "records", [100, 200, 300, 200]),
+        patch.object(
+            summary, "get_clean_record", side_effect=[latest, interrupted]
+        ) as read,
+    ):
+        response = await hass.services.async_call(
+            DOMAIN,
+            RoborockService.GET_CLEANING_HISTORY,
+            {TargetKey.ENTITY_ID: ENTITY_ID, RoborockServiceArgument.LIMIT: 2},
+            blocking=True,
+            return_response=True,
+        )
+
+    assert response == {
+        ENTITY_ID: {
+            "records": [
+                {
+                    "begin": 300,
+                    "end": 400,
+                    "duration": 100,
+                    "area": 4_000_000,
+                    "error": 0,
+                    "complete": 1,
+                    "start_type": 2,
+                    "clean_type": 3,
+                    "finish_reason": 56,
+                },
+                {
+                    "begin": 200,
+                    "end": 230,
+                    "duration": None,
+                    "area": None,
+                    "error": 5,
+                    "complete": 0,
+                    "start_type": None,
+                    "clean_type": None,
+                    "finish_reason": None,
+                },
+            ]
+        }
+    }
+    refresh.assert_awaited_once()
+    assert read.await_args_list == [call(300), call(200)]
+
+
+@pytest.mark.usefixtures("setup_entry")
+async def test_get_cleaning_history_empty(
+    hass: HomeAssistant, fake_vacuum: FakeDevice
+) -> None:
+    """Return an empty result for a vacuum with no history."""
+    assert fake_vacuum.v1_properties is not None
+    summary = fake_vacuum.v1_properties.clean_summary
+    with (
+        patch.object(summary, "refresh"),
+        patch.object(summary, "records", []),
+        patch.object(summary, "get_clean_record") as read,
+    ):
+        response = await hass.services.async_call(
+            DOMAIN,
+            RoborockService.GET_CLEANING_HISTORY,
+            {TargetKey.ENTITY_ID: ENTITY_ID},
+            blocking=True,
+            return_response=True,
+        )
+
+    assert response == {ENTITY_ID: {"records": []}}
+    read.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("setup_entry")
+async def test_get_cleaning_history_fails(
+    hass: HomeAssistant, fake_vacuum: FakeDevice
+) -> None:
+    """Report an action failure without exposing the raw device error."""
+    assert fake_vacuum.v1_properties is not None
+    summary = fake_vacuum.v1_properties.clean_summary
+    with (
+        patch.object(summary, "refresh", side_effect=RoborockException("raw payload")),
+        pytest.raises(
+            HomeAssistantError, match="Failed to retrieve Roborock cleaning history"
+        ),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            RoborockService.GET_CLEANING_HISTORY,
+            {TargetKey.ENTITY_ID: ENTITY_ID},
+            blocking=True,
+            return_response=True,
+        )
+
+
+@pytest.mark.usefixtures("setup_entry")
+@pytest.mark.parametrize("limit", [0, 11, 1.5])
+async def test_get_cleaning_history_rejects_invalid_limit(
+    hass: HomeAssistant, limit: float
+) -> None:
+    """Reject limits outside the supported integer range."""
+    with pytest.raises(probatio.Invalid, match="limit"):
+        await hass.services.async_call(
+            DOMAIN,
+            RoborockService.GET_CLEANING_HISTORY,
+            {TargetKey.ENTITY_ID: ENTITY_ID, RoborockServiceArgument.LIMIT: limit},
+            blocking=True,
+            return_response=True,
+        )
+
+
+@pytest.mark.usefixtures("setup_entry")
+@pytest.mark.parametrize("entity_id", [Q7_ENTITY_ID, Q10_ENTITY_ID])
+async def test_get_cleaning_history_not_supported(
+    hass: HomeAssistant, entity_id: str
+) -> None:
+    """Reject vacuum families without this cleaning history implementation."""
+    with pytest.raises(
+        ServiceNotSupported,
+        match="does not support action roborock.get_cleaning_history",
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            RoborockService.GET_CLEANING_HISTORY,
+            {TargetKey.ENTITY_ID: entity_id},
+            blocking=True,
+            return_response=True,
+        )
+
+
+@pytest.mark.usefixtures("setup_entry")
+async def test_get_cleaning_history_requires_entity_permission(
+    hass: HomeAssistant, hass_read_only_user: MockUser
+) -> None:
+    """Require the same entity permission as the other vacuum actions."""
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            RoborockService.GET_CLEANING_HISTORY,
+            {TargetKey.ENTITY_ID: ENTITY_ID},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id=hass_read_only_user.id),
         )
 
 

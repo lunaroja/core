@@ -41,6 +41,7 @@ from .entity import (
     RoborockCoordinatedEntityB01Q10,
     RoborockCoordinatedEntityV1,
 )
+from .services import RoborockService
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -341,6 +342,38 @@ class RoborockVacuum(RoborockCoordinatedEntityV1, StateVacuumEntity):
     ) -> None:
         """Send a command to a vacuum cleaner."""
         await self.send(command, params)
+
+    async def get_cleaning_history(self, limit: int) -> ServiceResponse:
+        """Get recent cleaning records reported by the vacuum."""
+        summary = self.coordinator.properties_api.clean_summary
+        try:
+            await summary.refresh()
+            record_ids = sorted(set(summary.records or ()), reverse=True)[:limit]
+            records = [
+                await summary.get_clean_record(record_id) for record_id in record_ids
+            ]
+        except RoborockException:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="cleaning_history_failed",
+            ) from None
+
+        return {
+            "records": [
+                {
+                    "begin": record.begin,
+                    "end": record.end,
+                    "duration": record.duration,
+                    "area": record.area,
+                    "error": record.error,
+                    "complete": record.complete,
+                    "start_type": record.start_type,
+                    "clean_type": record.clean_type,
+                    "finish_reason": record.finish_reason,
+                }
+                for record in records
+            ]
+        }
 
     async def get_maps(self) -> ServiceResponse:
         """Get map information such as map id and room ids."""
@@ -666,6 +699,12 @@ class RoborockQ7Vacuum(RoborockCoordinatedEntityB01Q7, StateVacuumEntity):
                 },
             ) from err
 
+    async def get_cleaning_history(self, limit: int) -> ServiceResponse:
+        """Get recent cleaning records reported by the vacuum."""
+        raise ServiceNotSupported(
+            DOMAIN, RoborockService.GET_CLEANING_HISTORY, self.entity_id
+        )
+
     async def get_vacuum_current_position(self) -> ServiceResponse:
         """Get the current position of the vacuum from the map."""
         raise ServiceNotSupported(DOMAIN, "get_vacuum_current_position", self.entity_id)
@@ -885,6 +924,12 @@ class RoborockQ10Vacuum(RoborockCoordinatedEntityB01Q10, StateVacuumEntity):
                     "command": command,
                 },
             ) from err
+
+    async def get_cleaning_history(self, limit: int) -> ServiceResponse:
+        """Get recent cleaning records reported by the vacuum."""
+        raise ServiceNotSupported(
+            DOMAIN, RoborockService.GET_CLEANING_HISTORY, self.entity_id
+        )
 
     async def get_maps(self) -> ServiceResponse:
         """Get map information such as map id and room ids."""

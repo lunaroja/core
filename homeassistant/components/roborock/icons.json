@@ -175,6 +175,9 @@
     }
   },
   "services": {
+    "get_cleaning_history": {
+      "service": "mdi:history"
+    },
     "get_maps": {
       "service": "mdi:floor-plan"
     },

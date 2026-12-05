@@ -14,6 +14,7 @@ from .const import DOMAIN
 class RoborockService(StrEnum):
     """Store keys for Roborock services."""
 
+    GET_CLEANING_HISTORY = "get_cleaning_history"
     GET_MAPS = "get_maps"
     GET_VACUUM_CURRENT_POSITION = "get_vacuum_current_position"
     SET_VACUUM_GOTO_POSITION = "set_vacuum_goto_position"
@@ -23,6 +24,7 @@ class RoborockService(StrEnum):
 class RoborockServiceArgument(StrEnum):
     """Store keys for Roborock service arguments."""
 
+    LIMIT = "limit"
     REPEATS = "repeats"
     X = "x"
     X1 = "x1"
@@ -35,6 +37,22 @@ class RoborockServiceArgument(StrEnum):
 @callback
 def async_setup_services(hass: HomeAssistant) -> None:
     """Set up services."""
+
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        RoborockService.GET_CLEANING_HISTORY,
+        entity_domain=VACUUM_DOMAIN,
+        schema=cv.make_entity_service_schema(
+            {
+                probatio.Optional(
+                    RoborockServiceArgument.LIMIT, default=10
+                ): probatio.All(int, probatio.Range(min=1, max=10)),
+            }
+        ),
+        func="get_cleaning_history",
+        supports_response=SupportsResponse.ONLY,
+    )
 
     service.async_register_platform_entity_service(
         hass,

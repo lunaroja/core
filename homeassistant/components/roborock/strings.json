@@ -726,6 +726,9 @@
     "button_press_failed": {
       "message": "Failed to press button"
     },
+    "cleaning_history_failed": {
+      "message": "Failed to retrieve Roborock cleaning history"
+    },
     "command_failed": {
       "message": "Error while calling {command}"
     },
@@ -865,6 +868,16 @@
     }
   },
   "services": {
+    "get_cleaning_history": {
+      "description": "Retrieves recent cleaning records from a supported Roborock vacuum, most recent first.",
+      "fields": {
+        "limit": {
+          "description": "Maximum number of records to retrieve.",
+          "name": "Record limit"
+        }
+      },
+      "name": "Get cleaning history"
+    },
     "get_maps": {
       "description": "Retrieves the map and room information of your device.",
       "name": "Get maps"
