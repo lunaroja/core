@@ -68,7 +68,7 @@ class YoLinkHomeMessageListener(MessageListener):
         ):
             return
 
-        device_coordinator.dev_online = True
+        device_coordinator.dev_online = msg_data.get("online") is not False
         if (lora_info := msg_data.get(ATTR_LORA_INFO)) is not None:
             device_coordinator.dev_net_type = lora_info.get("devNetType")
         device_coordinator.async_set_updated_data(msg_data)

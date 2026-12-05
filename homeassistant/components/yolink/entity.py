@@ -42,6 +42,9 @@ class YoLinkEntity(CoordinatorEntity[YoLinkCoordinator]):
     @override
     def _handle_coordinator_update(self) -> None:
         """Update state."""
+        if not self.available:
+            self.async_write_ha_state()
+            return
         data = self.coordinator.data
         if data is not None and len(data) > 0:
             self.update_entity_state(data)

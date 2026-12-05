@@ -72,12 +72,17 @@ class YoLinkCoordinator(DataUpdateCoordinator[dict]):
                 device_state_resp = await self.device.fetch_state()
                 device_state = device_state_resp.data.get(ATTR_DEVICE_STATE)
                 device_reporttime = device_state_resp.data.get("reportAt")
-                if device_reporttime is not None:
+                reported_online = device_state_resp.data.get("online")
+                if reported_online is False:
+                    self.dev_online = False
+                elif device_reporttime is not None:
                     rpt_time_delta = (
                         dt_util.utcnow().replace(tzinfo=None)
                         - datetime.strptime(device_reporttime, "%Y-%m-%dT%H:%M:%S.%fZ")
                     ).total_seconds()
                     self.dev_online = rpt_time_delta < YOLINK_OFFLINE_TIME
+                elif reported_online is True:
+                    self.dev_online = True
                 if self.paired_device is not None and device_state is not None:
                     paried_device_state_resp = await self.paired_device.fetch_state()
                     paried_device_state = paried_device_state_resp.data.get(

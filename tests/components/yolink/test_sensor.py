@@ -1,11 +1,13 @@
 """Tests for YoLink sensors."""
 
 from copy import deepcopy
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from yolink.client import YoLinkClient
 from yolink.const import (
     ATTR_DEVICE_MULTI_CAPS_LEAK_SENSOR,
@@ -29,9 +31,14 @@ from homeassistant.components.yolink.const import (
     DEV_MODEL_WATER_METER_YS5018_EC,
     DEV_MODEL_WATER_METER_YS5018_UC,
 )
-from homeassistant.const import EntityStateAttribute, UnitOfTemperature
+from homeassistant.const import (
+    STATE_UNAVAILABLE,
+    EntityStateAttribute,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 
 def _mock_device(
@@ -39,11 +46,13 @@ def _mock_device(
     device_id: str,
     device_name: str,
     device_type: str,
-    device_model: str,
     state: dict[str, Any],
+    device_model: str = "",
+    client: MagicMock | None = None,
 ) -> YoLinkDevice:
     """Create a YoLink device with a mocked API response."""
-    client = MagicMock(spec=YoLinkClient)
+    if client is None:
+        client = MagicMock(spec=YoLinkClient)
     client.execute = AsyncMock(
         return_value=BRDP(
             code="000000",
@@ -273,3 +282,61 @@ async def test_water_meter_temperature_retained_on_partial_report(
     await hass.async_block_till_done()
 
     _assert_temperature_state(hass, entity_id, 17.7)
+
+
+@pytest.mark.usefixtures("setup_credentials", "mock_auth_manager")
+@pytest.mark.parametrize(
+    "offline_state",
+    [
+        pytest.param({"temperature": 20.1}, id="cached-state"),
+        pytest.param({}, id="empty-state"),
+        pytest.param(None, id="null-state"),
+    ],
+)
+async def test_temperature_explicitly_offline(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    mock_yolink_home: MagicMock,
+    freezer: FrozenDateTimeFactory,
+    offline_state: dict[str, float] | None,
+) -> None:
+    """Publish offline status even when the response has no measurement."""
+    now = dt_util.utcnow()
+    client = MagicMock(spec=YoLinkClient)
+    device = _mock_device(
+        device_id="temperature-device",
+        device_name="Temperature Device",
+        device_type=ATTR_DEVICE_TH_SENSOR,
+        state={"temperature": 20.1},
+        client=client,
+    )
+    await _async_setup_devices(hass, mock_config_entry, mock_yolink_home, [device])
+    entity_id = entity_registry.async_get_entity_id(
+        SENSOR_DOMAIN, DOMAIN, "temperature-device temperature"
+    )
+    assert entity_id is not None
+    _assert_temperature_state(hass, entity_id, 20.1)
+
+    client.execute.return_value.data.update(
+        {
+            "online": False,
+            "reportAt": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "state": offline_state,
+        }
+    )
+    freezer.move_to(now + timedelta(minutes=31))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_UNAVAILABLE)
+
+    listener = mock_yolink_home.return_value.async_setup.await_args.args[1]
+    listener.on_message(device, {"online": False, "temperature": 19.0})
+    await hass.async_block_till_done()
+    assert hass.states.is_state(entity_id, STATE_UNAVAILABLE)
+
+    requests = client.execute.await_count
+    listener.on_message(device, {"temperature": 20.1})
+    await hass.async_block_till_done()
+    _assert_temperature_state(hass, entity_id, 20.1)
+    assert client.execute.await_count == requests
